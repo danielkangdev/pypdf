@@ -926,6 +926,48 @@ def test_japanese_cmap_encodings(cmap_name: str, python_codec: str, caplog) -> N
     assert "Advanced encoding" not in caplog.text
 
 
+@pytest.mark.parametrize("writing_mode", ["H", "V"])
+@pytest.mark.parametrize(
+    ("cmap_name", "codes", "expected"),
+    [
+        # The codes are given as bytes, and each CMap gets a character that tells its codec from similar ones.
+        pytest.param("/GBKp-EUC", b"\xd6\xd0\xce\xc4\xe9\x46 8", "\u4e2d\u6587\u9555 8", id="GBKp-EUC"),
+        pytest.param("/B5pc", b"\xa4\xa4\xa4\xe5 8", "\u4e2d\u6587 8", id="B5pc"),
+        pytest.param("/HKscs-B5", b"\xa4\xa4\xa4\xe5\x92\xda 8", "\u4e2d\u6587\u53d0 8", id="HKscs-B5"),
+        pytest.param("/83pv-RKSJ", b"\x93\xfa\x96\x7b\xb1 8", "\u65e5\u672c\uff71 8", id="83pv-RKSJ"),
+        pytest.param("/90msp-RKSJ", b"\x93\xfa\x96\x7b\x87\x40 8", "\u65e5\u672c\u2460 8", id="90msp-RKSJ"),
+        pytest.param("/90pv-RKSJ", b"\x93\xfa\x96\x7b\xb1 8", "\u65e5\u672c\uff71 8", id="90pv-RKSJ"),
+        pytest.param("/Add-RKSJ", b"\x93\xfa\x96\x7b\xb1 8", "\u65e5\u672c\uff71 8", id="Add-RKSJ"),
+        pytest.param("/Ext-RKSJ", b"\x93\xfa\x96\x7b\x87\x40 8", "\u65e5\u672c\u2460 8", id="Ext-RKSJ"),
+        pytest.param("/EUC", b"\xc6\xfc\xcb\xdc\x8e\xb1 8", "\u65e5\u672c\uff71 8", id="EUC"),
+        pytest.param("/KSC-EUC", b"\xc7\xd1\xb1\xb9 8", "\ud55c\uad6d 8", id="KSC-EUC"),
+        pytest.param("/KSCms-UHC", b"\xc7\xd1\xb1\xb9\x8c\x63 8", "\ud55c\uad6d\ub620 8", id="KSCms-UHC"),
+        pytest.param("/KSCms-UHC-HW", b"\xc7\xd1\xb1\xb9\x8c\x63 8", "\ud55c\uad6d\ub620 8", id="KSCms-UHC-HW"),
+        pytest.param("/KSCpc-EUC", b"\xc7\xd1\xb1\xb9 8", "\ud55c\uad6d 8", id="KSCpc-EUC"),
+        pytest.param("/UniJIS2004-UTF16", b"\x65\xe5\x67\x2c", "\u65e5\u672c", id="UniJIS2004-UTF16"),
+        pytest.param("/UniKS-UTF16", b"\xd5\x5c\xad\x6d", "\ud55c\uad6d", id="UniKS-UTF16"),
+    ],
+)
+def test_predefined_cmap_encodings(
+    cmap_name: str, codes: bytes, expected: str, writing_mode: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The codes of the other predefined CMaps for Chinese, Japanese and Korean are read with their own codec."""
+    font = Font.from_font_resource(DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type0"),
+        NameObject("/BaseFont"): NameObject("/Test"),
+        NameObject("/Encoding"): NameObject(f"{cmap_name}-{writing_mode}"),
+        NameObject("/DescendantFonts"): ArrayObject([DictionaryObject({
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/CIDFontType0"),
+            NameObject("/BaseFont"): NameObject("/Test"),
+        })]),
+    }))
+
+    assert "".join(font.get_unicode_characters(font.decode(codes))) == expected
+    assert caplog.text == ""
+
+
 def test__derive_encoding_from_cff_type1_font_file_guards(caplog):
     font_file_stream = StreamObject()
     font_dict = DictionaryObject(

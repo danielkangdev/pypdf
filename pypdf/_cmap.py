@@ -38,12 +38,18 @@ _predefined_cmap: dict[str, str] = {
     "/GBpc-EUC-V": "gb2312",
     "/GBK-EUC-H": "gbk",
     "/GBK-EUC-V": "gbk",
+    "/GBKp-EUC-H": "gbk",
+    "/GBKp-EUC-V": "gbk",
     "/GBK2K-H": "gb18030",
     "/GBK2K-V": "gb18030",
     "/ETen-B5-H": "cp950",
     "/ETen-B5-V": "cp950",
     "/ETenms-B5-H": "cp950",
     "/ETenms-B5-V": "cp950",
+    "/B5pc-H": "big5",
+    "/B5pc-V": "big5",
+    "/HKscs-B5-H": "big5hkscs",
+    "/HKscs-B5-V": "big5hkscs",
     # Unicode-based CMaps: character codes are UTF-16BE, see
     # ISO 32000-2:2020, 9.7.5.2, Note 1 and Table 116.
     # (UniGB covers the GB18030-2000 character set but is not GB18030-encoded.)
@@ -56,6 +62,32 @@ _predefined_cmap: dict[str, str] = {
     "/90ms-RKSJ-V": "cp932",  # Shift-JIS (JIS X 0208-1990), vertical
     "/UniJIS-UTF16-H": "utf-16-be",  # Unicode UTF-16BE -> JIS, horizontal
     "/UniJIS-UTF16-V": "utf-16-be",  # Unicode UTF-16BE -> JIS, vertical
+    "/UniJIS2004-UTF16-H": "utf-16-be",
+    "/UniJIS2004-UTF16-V": "utf-16-be",
+    # The Mac OS and Fujitsu CMaps assign other characters than cp932 to the codes outside of JIS X 0208.
+    "/83pv-RKSJ-H": "shift_jis",
+    "/83pv-RKSJ-V": "shift_jis",
+    "/90msp-RKSJ-H": "cp932",
+    "/90msp-RKSJ-V": "cp932",
+    "/90pv-RKSJ-H": "shift_jis",
+    "/90pv-RKSJ-V": "shift_jis",
+    "/Add-RKSJ-H": "shift_jis",
+    "/Add-RKSJ-V": "shift_jis",
+    "/Ext-RKSJ-H": "cp932",
+    "/Ext-RKSJ-V": "cp932",
+    "/EUC-H": "euc_jp",
+    "/EUC-V": "euc_jp",
+    # Korean CMaps
+    "/KSC-EUC-H": "euc_kr",
+    "/KSC-EUC-V": "euc_kr",
+    "/KSCms-UHC-H": "cp949",
+    "/KSCms-UHC-V": "cp949",
+    "/KSCms-UHC-HW-H": "cp949",
+    "/KSCms-UHC-HW-V": "cp949",
+    "/KSCpc-EUC-H": "euc_kr",
+    "/KSCpc-EUC-V": "euc_kr",
+    "/UniKS-UTF16-H": "utf-16-be",
+    "/UniKS-UTF16-V": "utf-16-be",
     # UCS2 in code
 }
 
