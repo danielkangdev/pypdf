@@ -952,6 +952,8 @@ def test_predefined_cmap_encodings(
     cmap_name: str, codes: bytes, expected: str, writing_mode: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The codes of the other predefined CMaps for Chinese, Japanese and Korean are read with their own codec."""
+    if f"{cmap_name}-{writing_mode}" == "/83pv-RKSJ-V":
+        pytest.skip("There is no such CMap.")
     font = Font.from_font_resource(DictionaryObject({
         NameObject("/Type"): NameObject("/Font"),
         NameObject("/Subtype"): NameObject("/Type0"),
@@ -1459,6 +1461,8 @@ def test_parse_embedded_cmap__bfchar() -> None:
     assert _parse_embedded_cmap(stream) == {
         "codespacerange": {b"\x00\x00": b"\xff\xff"},
         "mappings": {b"\x01": "A", b"\x02": "B"},
+        "cids": {},
+        "base": None,
     }
 
 
@@ -1527,6 +1531,8 @@ def test_parse_embedded_cmap__comments_and_whitespace() -> None:
     assert _parse_embedded_cmap(stream) == {
         "codespacerange": {b"\x00\x00": b"\x00\x7f"},
         "mappings": {b"A": "a"},
+        "cids": {},
+        "base": None,
     }
 
 
@@ -1540,6 +1546,8 @@ def test_parse_embedded_cmap__without_newlines() -> None:
     assert _parse_embedded_cmap(stream) == {
         "codespacerange": {b"\x00\x00": b"\xff\xff"},
         "mappings": {b"\x03": "C"},
+        "cids": {},
+        "base": None,
     }
 
 
@@ -1613,6 +1621,8 @@ def test_parse_embedded_cmap__skips_broken_codespace_range() -> None:
     assert _parse_embedded_cmap(stream) == {
         "codespacerange": {},
         "mappings": {b"\x01": "A"},
+        "cids": {},
+        "base": None,
     }
 
 
@@ -1633,11 +1643,13 @@ def test_parse_embedded_cmap__skips_invalid_codespace_range() -> None:
     assert _parse_embedded_cmap(stream) == {
         "codespacerange": {b"\x00\x00": b"\xff\xff"},
         "mappings": {b"\x01": "A"},
+        "cids": {},
+        "base": None,
     }
 
 
 def test_parse_embedded_cmap__ignores_non_stream_use_cmap() -> None:
-    """A /UseCMap that is not a stream (e.g. a predefined CMap name) stops the chain safely."""
+    """A /UseCMap that is not a stream (e.g. a predefined CMap name) stops the chain and is reported."""
     stream = DecodedStreamObject()
     stream.set_data(b"1 beginbfchar\n<01> <0041>\nendbfchar")
     stream[NameObject("/UseCMap")] = NameObject("/Identity-H")
@@ -1645,6 +1657,8 @@ def test_parse_embedded_cmap__ignores_non_stream_use_cmap() -> None:
     assert _parse_embedded_cmap(stream) == {
         "codespacerange": {},
         "mappings": {b"\x01": "A"},
+        "cids": {},
+        "base": "Identity-H",
     }
 
 
@@ -1662,6 +1676,8 @@ def test_parse_embedded_cmap__missing_endcodespacerange_keeps_bfchar_section() -
     assert _parse_embedded_cmap(stream) == {
         "codespacerange": {b"\x00\x00": b"\xff\xff"},
         "mappings": {b"\x01": "A"},
+        "cids": {},
+        "base": None,
     }
 
 

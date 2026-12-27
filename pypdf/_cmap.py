@@ -66,7 +66,6 @@ _predefined_cmap: dict[str, str] = {
     "/UniJIS2004-UTF16-V": "utf-16-be",
     # The Mac OS and Fujitsu CMaps assign other characters than cp932 to the codes outside of JIS X 0208.
     "/83pv-RKSJ-H": "shift_jis",
-    "/83pv-RKSJ-V": "shift_jis",
     "/90msp-RKSJ-H": "cp932",
     "/90msp-RKSJ-V": "cp932",
     "/90pv-RKSJ-H": "shift_jis",
@@ -77,6 +76,11 @@ _predefined_cmap: dict[str, str] = {
     "/Ext-RKSJ-V": "cp932",
     "/EUC-H": "euc_jp",
     "/EUC-V": "euc_jp",
+    # Python has no codec for these CMaps. CIDCMap reads them.
+    "/H": "utf-16-be",
+    "/V": "utf-16-be",
+    "/CNS-EUC-H": "utf-16-be",
+    "/CNS-EUC-V": "utf-16-be",
     # Korean CMaps
     "/KSC-EUC-H": "euc_kr",
     "/KSC-EUC-V": "euc_kr",
@@ -119,6 +123,10 @@ def _parse_encoding(
     enc: PdfObject | None = None
     if "/Encoding" in ft:
         enc = ft["/Encoding"]  # Returns one of NameObject, DictionaryObject, or NullObject
+
+    if sub_type == "Type0" and isinstance(enc, StreamObject):
+        # The codes of an embedded CMap. CIDCMap reads them if they do not all have two bytes.
+        return "utf-16-be"
 
     has_no_encoding = is_null_or_none(enc)
     has_no_base_encoding = isinstance(enc, DictionaryObject) and "/BaseEncoding" not in enc
@@ -281,9 +289,8 @@ def _parse_embedded_cmap(stream: StreamObject) -> dict[str, Any]:
     the mappings inherited from the parent are included. A stream overrides
     the entries it inherits.
 
-    Only the bfchar/bfrange sections that this step needs are parsed. Sections
-    that map codes to CIDs (cidchar, cidrange) and the usecmap operator are not
-    handled yet; they belong to the codec integration.
+    A parent that is a predefined CMap, named by /UseCMap or by the usecmap
+    operator, is only reported in "base".
 
     Args:
         stream: The CMap stream, for example the /Encoding of a Type 0 font.
@@ -298,6 +305,10 @@ def _parse_embedded_cmap(stream: StreamObject) -> dict[str, Any]:
           bytes, so codes of different lengths stay distinct and the caller can
           decide how to interpret them. A /ToUnicode CMap keeps its string keys
           instead, because it is consumed per character.
+        * "cids": Maps character codes to CIDs, from the cidchar and cidrange
+          sections. The keys are the raw source code bytes.
+        * "base": The name of the predefined CMap that this CMap is based on,
+          without the slash, or None.
     """
     codespace_ranges: dict[bytes, bytes] = {}
     map_dict: dict[Any, Any] = {}
@@ -307,19 +318,26 @@ def _parse_embedded_cmap(stream: StreamObject) -> dict[str, Any]:
     chain: list[StreamObject] = []
     seen: set[int] = set()
     current: StreamObject | None = stream
+    base: str | None = None
     while current is not None and id(current) not in seen:
         seen.add(id(current))
         chain.append(current)
         use_cmap = current.get("/UseCMap", DictionaryObject()).get_object()
         current = use_cmap if isinstance(use_cmap, StreamObject) else None
+        if isinstance(use_cmap, str):
+            base = use_cmap[1:]
 
+    cids: dict[bytes, int] = {}
     int_entry: list[int] = []
     for cmap_stream in reversed(chain):
         cmap_bytes = cmap_stream._get_data_without_caching()
         if isinstance(cmap_bytes, str):
             cmap_bytes = cmap_bytes.encode()
+        prepared_cmap = _prepare_cmap_bytes(cmap_bytes)
+        named_base = _parse_cid_sections(prepared_cmap, cids)
+        base = base or named_base
         _parse_cmap_lines(
-            _prepare_cmap_bytes(cmap_bytes),
+            prepared_cmap,
             map_dict,
             int_entry,
             codespace_ranges=codespace_ranges,
@@ -328,7 +346,70 @@ def _parse_embedded_cmap(stream: StreamObject) -> dict[str, Any]:
 
     map_dict.pop(-1, None)  # Don't pass the -1 key, we only used it to temporarily store encoding length
 
-    return {"codespacerange": codespace_ranges, "mappings": map_dict}
+    return {"codespacerange": codespace_ranges, "mappings": map_dict, "cids": cids, "base": base}
+
+
+def _parse_cid_cmap(cmap_bytes: bytes) -> tuple[dict[bytes, bytes], dict[bytes, int], str | None]:
+    """Parse the data of a CMap into its code space ranges, its CIDs and the name of the CMap it is based on."""
+    codespace_ranges: dict[bytes, bytes] = {}
+    cids: dict[bytes, int] = {}
+    prepared_cmap = _prepare_cmap_bytes(cmap_bytes)
+    base = _parse_cid_sections(prepared_cmap, cids)
+    _parse_cmap_lines(prepared_cmap, {}, [], codespace_ranges=codespace_ranges)
+    return codespace_ranges, cids, base
+
+
+def _parse_cid_sections(prepared_cmap: bytes, cids: dict[bytes, int]) -> str | None:
+    """
+    Parse the cidchar and cidrange sections of a normalized CMap into *cids*.
+
+    Returns:
+        The name of the CMap that the usecmap operator names, without the slash.
+    """
+    base: str | None = None
+    # The number of tokens per mapping in the current section, or 0 outside of the sections.
+    group_size = 0
+    group: list[bytes] = []
+    previous_token = b""
+    for line in prepared_cmap.split(b"\n"):
+        for token in line.split(b"%", 1)[0].split():
+            if token in (b"begincidchar", b"begincidrange"):
+                group_size = 2 if token == b"begincidchar" else 3
+                group = []
+            elif token.startswith((b"begin", b"end")):
+                group_size = 0
+            elif token == b"usecmap" and previous_token.startswith(b"/"):
+                base = previous_token[1:].decode("latin-1")
+            elif group_size:
+                group.append(token)
+                if len(group) == group_size:
+                    _add_cid_range(group[0], group[-2], group[-1], cids)
+                    group = []
+            previous_token = token
+    return base
+
+
+def _add_cid_range(first: bytes, last: bytes, first_cid: bytes, cids: dict[bytes, int]) -> None:
+    """Add the codes from *first* to *last*, which have consecutive CIDs, to *cids*."""
+    _check_token_length(first, limit=MAX_CMAP_CODE_BYTES_LIMIT)
+    _check_token_length(last, limit=MAX_CMAP_CODE_BYTES_LIMIT)
+    try:
+        first_code, last_code, cid = unhexlify(first), unhexlify(last), int(first_cid)
+        code = int.from_bytes(first_code, "big")
+        count = int.from_bytes(last_code, "big") - code + 1
+        if not first_code or len(first_code) != len(last_code) or count < 1 or cid < 0:
+            raise ValueError("Invalid range")
+    except ValueError as error:
+        logger_warning(
+            "Skipping broken CID range %(first)r %(last)r %(cid)r: %(error)s",
+            source=__name__, first=first, last=last, cid=first_cid, error=error,
+        )
+        return
+    # A CID has at most two bytes (ISO 32000-2:2020, Annex C).
+    count = min(count, 0x10000 - cid)
+    _check_mapping_size(len(cids) + count)
+    for offset in range(count):
+        cids[(code + offset).to_bytes(len(first_code), "big")] = cid + offset
 
 
 def _parse_codespace_range_line(line: bytes, codespace_ranges: dict[bytes, bytes]) -> None:
@@ -348,7 +429,8 @@ def _parse_codespace_range_line(line: bytes, codespace_ranges: dict[bytes, bytes
         if len(low) != len(high) or low > high:
             logger_warning("Skipping invalid codespace range %(line)r.", source=__name__, line=line)
             continue
-        codespace_ranges[low] = high
+        # Of two ranges with the same lower bound, keep one that includes both.
+        codespace_ranges[low] = bytes(map(max, high, codespace_ranges.get(low, high)))
 
 
 def _parse_cmap_lines(

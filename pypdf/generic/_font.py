@@ -13,12 +13,14 @@ from pypdf.generic import (
     FloatObject,
     IndirectObject,
     NameObject,
+    NullObject,
     NumberObject,
     PdfObject,
     StreamObject,
     TextStringObject,
 )
 
+from .._cid_cmap import CIDCMap, get_cid_cmap
 from .._cmap import get_encoding, load_fonttools_table
 from .._codecs import encoding_dict_from_named_encoding
 from .._codecs.adobe_glyphs import adobe_glyphs
@@ -132,6 +134,7 @@ class Font:
         interpretable: Default True. If False, the font glyphs cannot
             be translated to characters, e.g. Type3 fonts that do not define
             a ``/ToUnicode`` mapping.
+        cid_cmap: The CMap of a composite font, if its character codes are not the CIDs.
 
     """
 
@@ -144,6 +147,7 @@ class Font:
     space_width: float | int = 250
     space_char: str = " "
     interpretable: bool = True
+    cid_cmap: CIDCMap | None = None
 
     @staticmethod
     def _collect_tt_t1_character_widths(
@@ -539,6 +543,15 @@ class Font:
             encoding, character_map = get_encoding(pdf_font_dict, sub_type, font_descriptor)
 
         space_char = cls._get_space_char(encoding, character_map)
+        cid_cmap = None
+        if sub_type == "Type0":
+            cid_cmap = get_cid_cmap(pdf_font_dict.get("/Encoding", NullObject()).get_object())
+        if cid_cmap:
+            # /W has the widths by CID, and the character codes are not the CIDs.
+            character_widths = cid_cmap.get_widths(character_widths)
+            # The default value of /DW (ISO 32000-2:2020, Table 115)
+            font_resource_default_width = font_resource_default_width or 1000
+            space_char = space_char or cid_cmap.space_character
         # Set a default width
         cls._add_default_width(character_widths, font_descriptor.flags, space_char)
         space_width = cls._add_space_width(character_widths, font_descriptor.flags, space_char)
@@ -555,7 +568,8 @@ class Font:
             character_widths=character_widths,
             space_width=space_width,
             space_char=space_char,
-            interpretable=interpretable
+            interpretable=interpretable,
+            cid_cmap=cid_cmap,
         )
 
     @staticmethod
@@ -1006,6 +1020,8 @@ class Font:
             character_widths and of character_map.
 
         """
+        if self.cid_cmap:
+            return self.cid_cmap.decode(data)
         if isinstance(self.encoding, dict):  # Simple font: one byte per code
             return "".join(map(chr, data))
         try:
@@ -1036,6 +1052,10 @@ class Font:
 
         """
         character_map = self.character_map
+        if self.cid_cmap:
+            return [
+                character_map[code] if code in character_map else self.cid_cmap.get_text(code) for code in codes
+            ]
         if not isinstance(self.encoding, dict):
             return [character_map.get(code, code) for code in codes]
         encoding = self.encoding
@@ -1066,6 +1086,9 @@ class Font:
             The spacing in unscaled text space units.
 
         """
+        if self.cid_cmap:
+            space_count = codes.count(" ") if self.cid_cmap.has_single_byte_space else 0
+            return character_spacing * len(codes) + word_spacing * space_count
         if not isinstance(self.encoding, dict) and codecs.lookup(self.encoding).name == "utf-16-be":
             # Two bytes per code, so no single-byte code 32. decode() turns two
             # codes that form a surrogate pair into one character, so count
