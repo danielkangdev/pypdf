@@ -83,6 +83,7 @@ exclude = [
     ".gitmodules",
     ".pre-commit-config.yaml",
     "docs/*",
+    "make_predefined_cmaps.py",
     "make_release.py",
     "Makefile",
     "requirements/*",

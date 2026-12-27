@@ -12,10 +12,12 @@ from pypdf.generic import (
     ArrayObject,
     DecodedStreamObject,
     DictionaryObject,
+    IndirectObject,
     NameObject,
     NumberObject,
     PdfObject,
     StreamObject,
+    TextStringObject,
 )
 from pypdf.generic._font import Font
 
@@ -260,6 +262,54 @@ def test_get_cid_cmap__based_on_predefined_cmap(as_operator: bool) -> None:
     assert cmap.get_text(cmap.decode(b"\xd6\xd0")) == "\u4e2d"
 
 
+@pytest.mark.parametrize(
+    ("name", "code", "expected"),
+    [
+        pytest.param("GBK-EUC-H", b"\xaa\xc1", "A", id="half-width-letter"),
+        pytest.param("Ext-RKSJ-H", b"\x85\x60", "A", id="half-width-letter-in-japanese"),
+        pytest.param("V", b"\x21\x22", "\u3001", id="vertical-comma"),
+        pytest.param("CNS-EUC-V", b"\x8e\xa1\xa2\xc4", "\u223c", id="vertical-form-with-four-bytes"),
+        pytest.param("EUC-H", b"\x8e\xa0", "\ufffd", id="no-private-use-character"),
+    ],
+)
+def test_predefined_cmap__text_of_glyph_variants(name: str, code: bytes, expected: str) -> None:
+    """Half-width and vertical glyphs are not in the Unicode CMaps, but have a text."""
+    cmap = get_predefined_cid_cmap(name)
+
+    assert cmap is not None
+    assert cmap.get_text(cmap.decode(code)) == expected
+
+
+def test_get_cid_cmap__text_of_changed_code() -> None:
+    """The text of a code follows the CID that the embedded CMap gives it."""
+    cmap = get_cid_cmap(_get_cmap_stream(b"/90ms-RKSJ-H usecmap\n1 begincidchar\n<41> 3284\nendcidchar"))
+
+    assert cmap is not None
+    # CID 3284 is U+65E5, "day".
+    assert [cmap.get_text(character) for character in cmap.decode(b"AB")] == ["\u65e5", "B"]
+
+
+@pytest.mark.parametrize(
+    ("ordering", "expected"),
+    [
+        pytest.param(TextStringObject("Japan1"), "\u65e5A", id="known-collection"),
+        pytest.param(TextStringObject("Identity"), "\x01A", id="unknown-collection"),
+        pytest.param(NumberObject(1), "\x01A", id="wrong-type"),
+    ],
+)
+def test_font__embedded_cmap_text_by_collection(ordering: PdfObject, expected: str) -> None:
+    """Without /ToUnicode, the character collection tells the text (ISO 32000-2:2020, 9.10.2)."""
+    cmap = b"1 begincodespacerange\n<00> <FF>\nendcodespacerange\n2 begincidchar\n<01> 3284\n<41> 264\nendcidchar"
+    resource = _get_font_resource(_get_cmap_stream(cmap), {3284: 1000})
+    resource["/DescendantFonts"][0][NameObject("/CIDSystemInfo")] = DictionaryObject({
+        NameObject("/Registry"): TextStringObject("Adobe"),
+        NameObject("/Ordering"): ordering,
+    })
+    font = Font.from_font_resource(resource)
+
+    assert "".join(font.get_unicode_characters(font.decode(b"\x01A"))) == expected
+
+
 def test_get_cid_cmap__based_on_identity() -> None:
     stream = _get_cmap_stream(b"/Identity-H usecmap\n1 begincidchar\n<0041> 0\nendcidchar")
 
@@ -304,3 +354,32 @@ def test_parse_embedded_cmap__limits_the_number_of_cids() -> None:
 
     with pytest.raises(LimitReachedError):
         _parse_embedded_cmap(_get_cmap_stream(b"2 begincidrange\n" + ranges + b"endcidrange"))
+
+
+@pytest.mark.parametrize("separator", [b" ", b"\n"])
+def test_parse_embedded_cmap__bfrange_list_beyond_the_last_code(separator: bytes) -> None:
+    """The surplus entries of a list have no code. They are skipped."""
+    stream = _get_cmap_stream(
+        separator.join([b"1 beginbfrange\n<FFFF> <FFFF> [", b"<0041>", b"<0042>", b"]\nendbfrange"])
+    )
+
+    assert _parse_embedded_cmap(stream)["mappings"] == {b"\xff\xff": "A"}
+
+
+@pytest.mark.parametrize("key", ["/ToUnicode", "/Encoding", "/CIDSystemInfo", "/Ordering", "/UseCMap"])
+def test_font__reference_to_missing_object(key: str) -> None:
+    """A reference to an object that does not exist is null (ISO 32000-2:2020, 7.3.10)."""
+    reader = PdfReader(_get_row_of_cells([b"\x00A"] * 3, _get_font_resource(NameObject("/Identity-H"), {})))
+    missing = IndirectObject(9999, 0, reader)
+    cmap = _get_cmap_stream(EMBEDDED_CMAP)
+    resource = _get_font_resource(NameObject("/Identity-H") if key == "/ToUnicode" else cmap, {34: 700})
+    descendant_font = resource["/DescendantFonts"][0]
+    if key == "/Ordering":
+        descendant_font[NameObject("/CIDSystemInfo")] = DictionaryObject({NameObject(key): missing})
+    else:
+        parent = {"/CIDSystemInfo": descendant_font, "/UseCMap": cmap}.get(key, resource)
+        parent[NameObject(key)] = missing
+
+    font = Font.from_font_resource(resource)
+
+    assert font.get_unicode_characters(font.decode(b"\x00A"))[-1] == "A"

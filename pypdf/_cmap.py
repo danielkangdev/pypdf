@@ -259,7 +259,7 @@ def _parse_to_unicode(
     if "/ToUnicode" not in font_dictionary:
         return map_dict, int_entry
 
-    to_unicode_dictionary = font_dictionary["/ToUnicode"].get_object()
+    to_unicode_dictionary = font_dictionary["/ToUnicode"]  # None if the object does not exist
     cmap_bytes: bytes
     if isinstance(to_unicode_dictionary, StreamObject):
         cmap_bytes = to_unicode_dictionary._get_data_without_caching()
@@ -673,6 +673,8 @@ def parse_bfrange(
             _check_token_length(sq, limit=MAX_CMAP_STRING_BYTES_LIMIT)
             entry_count += 1
             _check_mapping_size(entry_count)
+            if a.bit_length() > 8 * map_dict[-1]:
+                continue  # The list is longer than the range, and there are no more codes.
             map_dict[
                 __parse_bfrange__decode(map_dict=map_dict, code=a, key_as_bytes=key_as_bytes)
             ] = decode_utf16(unhexlify(sq))
@@ -697,6 +699,8 @@ def parse_bfrange(
                 _check_token_length(sq, limit=MAX_CMAP_STRING_BYTES_LIMIT)
                 entry_count += 1
                 _check_mapping_size(entry_count)
+                if a.bit_length() > 8 * map_dict[-1]:
+                    continue  # The list is longer than the range, and there are no more codes.
                 map_dict[
                     __parse_bfrange__decode(map_dict=map_dict, code=a, key_as_bytes=key_as_bytes)
                 ] = decode_utf16(unhexlify(sq))

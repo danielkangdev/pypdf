@@ -465,6 +465,7 @@ class Font:
 
         font_descriptor_kwargs: dict[str, Any] = {"name": name}
         font_resource_default_width: float = 0.0
+        collection: PdfObject | None = None
         # Deal with fonts by type; Type1, TrueType and certain Type3
         if sub_type in ("Type1", "MMType1", "TrueType", "Type3"):
             # Type3 fonts that do not specify a "/ToUnicode" mapping cannot be
@@ -527,6 +528,9 @@ class Font:
                     cls._collect_cid_character_widths(d_font=d_font, current_widths=character_widths)
                     if isinstance(default_width := d_font.get("/DW"), (float, int)):
                         font_resource_default_width = default_width
+                    cid_system_info = d_font.get("/CIDSystemInfo", NullObject()).get_object()
+                    if isinstance(cid_system_info, DictionaryObject):
+                        collection = cid_system_info.get("/Ordering", NullObject()).get_object()
                     font_descriptor_obj = d_font.get("/FontDescriptor", DictionaryObject()).get_object()
                     font_descriptor_kwargs = cls._parse_font_descriptor(font_descriptor_obj)
                 else:
@@ -545,7 +549,7 @@ class Font:
         space_char = cls._get_space_char(encoding, character_map)
         cid_cmap = None
         if sub_type == "Type0":
-            cid_cmap = get_cid_cmap(pdf_font_dict.get("/Encoding", NullObject()).get_object())
+            cid_cmap = get_cid_cmap(pdf_font_dict.get("/Encoding", NullObject()).get_object(), collection)
         if cid_cmap:
             # /W has the widths by CID, and the character codes are not the CIDs.
             character_widths = cid_cmap.get_widths(character_widths)
@@ -1020,7 +1024,7 @@ class Font:
             character_widths and of character_map.
 
         """
-        if self.cid_cmap:
+        if self.cid_cmap and self.cid_cmap.codec != "utf-16-be":  # The codes of a Unicode CMap are UTF-16.
             return self.cid_cmap.decode(data)
         if isinstance(self.encoding, dict):  # Simple font: one byte per code
             return "".join(map(chr, data))

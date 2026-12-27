@@ -14,13 +14,21 @@ from .generic import StreamObject
 
 _ARCHIVE = Path(__file__).parent / "_codecs" / "predefined_cmaps.zip"
 
-# The CMaps that give the Unicode text of the CIDs in a character collection, by a prefix of the
-# CMaps that use this collection. The Unicode CMaps do not need it: their codes are the text.
-_UNICODE_CMAPS = {
-    "GB": "UniGB-UTF16-H",
-    **dict.fromkeys(("B5", "HKscs", "ETen", "CNS"), "UniCNS-UTF16-H"),
-    **dict.fromkeys(("83pv", "90ms", "90pv", "Add", "EUC", "Ext", "H", "V"), "UniJIS-UTF16-H"),
-    "KSC": "UniKS-UTF16-H",
+# The CMaps that give the text of the CIDs in the character collections of Adobe: the Unicode CMap,
+# and one whose single-byte codes are the half-width glyphs, which the Unicode CMap does not have.
+_COLLECTION_CMAPS = {
+    "GB1": ("UniGB-UTF16-H", "GBK-EUC-H"),
+    "CNS1": ("UniCNS-UTF16-H", "ETen-B5-H"),
+    "Japan1": ("UniJIS-UTF16-H", "90ms-RKSJ-H"),
+    "Korea1": ("UniKS-UTF16-H", "KSCms-UHC-HW-H"),
+}
+# The character collection by a prefix of the CMaps that use it. The Unicode CMaps do not need it:
+# their codes are the text.
+_COLLECTIONS = {
+    "GB": "GB1",
+    **dict.fromkeys(("B5", "HKscs", "ETen", "CNS"), "CNS1"),
+    **dict.fromkeys(("83pv", "90ms", "90pv", "Add", "EUC", "Ext", "H", "V"), "Japan1"),
+    "KSC": "Korea1",
 }
 
 # Blocks with characters that look like a preferred one: radicals, private use and compatibility ideographs.
@@ -43,12 +51,28 @@ class CIDCMap:
         code_space_ranges: dict[bytes, bytes],
         cids: dict[bytes, int],
         codec: str | None = None,
-        unicode_cmap_name: str | None = None,
+        collection: str | None = None,
+        base: "CIDCMap | None" = None,
     ) -> None:
+        """
+        Initialize the CMap.
+
+        Args:
+            code_space_ranges: The upper bounds of the code space ranges by their lower bounds.
+            cids: The CIDs by the character codes, including those of the base.
+            codec: The Python codec that decodes the character codes.
+            collection: The character collection of the CIDs, for the text of codes without a codec.
+            base: The predefined CMap that this CMap is based on. It tells the text of the codes that
+                this CMap does not change, and of glyphs without a character of their own, such as
+                those for vertical writing.
+
+        """
         self.code_space_ranges = code_space_ranges
         self.cids = cids
         self.codec = codec
-        self.unicode_cmap_name = unicode_cmap_name
+        self.collection = collection
+        self.base = base
+        self._texts: dict[str, str] = {}
         self._shortest_code = min(map(len, code_space_ranges))
         # Mostly, the first byte tells the length of a code. The other first bytes are left out.
         lengths: dict[int, set[int]] = {}
@@ -65,8 +89,11 @@ class CIDCMap:
     @property
     def space_character(self) -> str:
         """The character that stands for the code of the space, or an empty string if it is not known."""
-        is_known = self.codec is not None or self.unicode_cmap_name is not None
-        return " " if is_known and (b" " in self.cids or b"\x00 " in self.cids) else ""
+        return " " if self._knows_text and (b" " in self.cids or b"\x00 " in self.cids) else ""
+
+    @property
+    def _knows_text(self) -> bool:
+        return self.codec is not None or self.collection is not None or self.base is not None
 
     @staticmethod
     def _get_supplementary(code: bytes) -> str | None:
@@ -127,13 +154,34 @@ class CIDCMap:
             character: The character that stands for the code.
 
         Returns:
-            The text of the code in a predefined CMap. This is the character itself for an embedded
-            CMap, which does not tell the text.
+            The text of the code, or the character itself if neither the CMap nor the character
+            collection of the font tells the text.
 
         """
-        if self.codec is None and self.unicode_cmap_name is None:
+        if not self._knows_text:
             return character
-        return _get_text(self, character)
+        if character not in self._texts:
+            self._texts[character] = self._find_text(character)
+        return self._texts[character]
+
+    def _find_text(self, character: str) -> str:
+        code = self._get_code(character)
+        if character == _REPLACEMENT_CHARACTER or code is None:
+            return _REPLACEMENT_CHARACTER
+        cid = self.cids.get(code)
+        base_text = self.base.get_text(self.base.get_character(code)) if self.base else _REPLACEMENT_CHARACTER
+        if self.base and self.base.cids.get(code) == cid:
+            return base_text
+        if self.codec:
+            try:
+                text = code.decode(self.codec, "surrogatepass")
+                if len(text) == 1:
+                    return text
+            except UnicodeDecodeError:
+                pass
+        if self.collection and cid is not None:
+            return _get_text_by_cid(self.collection).get(cid, base_text)
+        return base_text
 
     def _get_code(self, character: str) -> bytes | None:
         if character in self._codes_of_long_characters:
@@ -146,38 +194,33 @@ class CIDCMap:
         return value.to_bytes(2, "big")
 
 
-@lru_cache(maxsize=10_000)
-def _get_text(cmap: CIDCMap, character: str) -> str:
-    code = cmap._get_code(character)
-    if character == _REPLACEMENT_CHARACTER or code is None:
-        return _REPLACEMENT_CHARACTER
-    if cmap.codec:
-        try:
-            text = code.decode(cmap.codec, "surrogatepass")
-            if len(text) == 1:
-                return text
-        except UnicodeDecodeError:
-            pass
-    if cmap.unicode_cmap_name and code in cmap.cids:
-        # The Unicode CMaps do not have the CIDs of all half-width glyphs, but all CMaps with
-        # single-byte codes have ASCII there.
-        text = chr(code[0]) if len(code) == 1 and 0x20 <= code[0] < 0x7F else _REPLACEMENT_CHARACTER
-        return _get_unicode_by_cid(cmap.unicode_cmap_name).get(cmap.cids[code], text)
-    return _REPLACEMENT_CHARACTER
-
-
 @lru_cache(maxsize=4)
-def _get_unicode_by_cid(unicode_cmap_name: str) -> dict[int, str]:
-    """Invert a Unicode CMap. A CID with several characters gets the first one that is not a lookalike."""
-    cmap = get_predefined_cid_cmap(unicode_cmap_name)
-    assert cmap is not None, "mypy"
+def _get_text_by_cid(collection: str) -> dict[int, str]:
+    """
+    Get the text of the CIDs in a character collection.
+
+    A CID with several characters gets the first one that is not a lookalike.
+    """
+    unicode_cmap, half_width_cmap = map(get_predefined_cid_cmap, _COLLECTION_CMAPS[collection])
+    assert unicode_cmap is not None, "mypy"
+    assert half_width_cmap is not None, "mypy"
     characters: dict[int, str] = {}
     lookalikes: dict[int, str] = {}
-    for code, cid in sorted(cmap.cids.items()):
+    for code, cid in sorted(unicode_cmap.cids.items()):
         character = code.decode("utf-16-be", "surrogatepass")
         is_lookalike = any(first <= ord(character) <= last for first, last in _AVOIDED_BLOCKS)
         (lookalikes if is_lookalike else characters).setdefault(cid, character)
-    return lookalikes | characters
+    half_width = {
+        cid: code.decode(half_width_cmap.codec or "ascii", "replace")
+        for code, cid in half_width_cmap.cids.items()
+        if len(code) == 1 and code != b"\xa0"  # cp932 has a private use character there.
+    }
+    return half_width | lookalikes | characters
+
+
+def _get_collection(name: str) -> str | None:
+    """Get the character collection of a predefined CMap, or None for the Unicode CMaps."""
+    return next((collection for prefix, collection in _COLLECTIONS.items() if name.startswith(prefix)), None)
 
 
 @lru_cache(maxsize=16)
@@ -189,30 +232,35 @@ def get_predefined_cid_cmap(name: str) -> CIDCMap | None:
         except KeyError:
             return None
     code_space_ranges, cids, base_name = _parse_cid_cmap(data)
-    if base_name and (base := get_predefined_cid_cmap(base_name)):
+    base = get_predefined_cid_cmap(base_name) if base_name else None
+    if base:
         code_space_ranges = base.code_space_ranges | code_space_ranges
         cids = base.cids | cids
     if name.startswith("Uni"):
         return CIDCMap(code_space_ranges, cids, codec="utf-16-be")
     codec = _predefined_cmap.get(f"/{name}")
-    unicode_cmap_name = next(cmap for prefix, cmap in _UNICODE_CMAPS.items() if name.startswith(prefix))
-    return CIDCMap(
-        code_space_ranges, cids, codec=None if codec == "utf-16-be" else codec, unicode_cmap_name=unicode_cmap_name
-    )
+    codec = None if codec == "utf-16-be" else codec
+    if base and name.endswith("V"):
+        # A glyph for vertical writing has the text of the horizontal one.
+        return CIDCMap(code_space_ranges, cids, codec=codec, base=base)
+    return CIDCMap(code_space_ranges, cids, codec=codec, collection=_get_collection(name))
 
 
-def get_cid_cmap(encoding: object) -> CIDCMap | None:
+def get_cid_cmap(encoding: object, collection: object = None) -> CIDCMap | None:
     """
     Get the CMap of a composite font.
 
     Args:
         encoding: The resolved /Encoding of the font.
+        collection: The /Ordering in the /CIDSystemInfo of the font. It tells the text of an embedded
+            CMap (ISO 32000-2:2020, 9.10.2).
 
     Returns:
         The CMap. None if the codes are the CIDs, as in Identity-H, or if the CMap is not usable.
 
     """
     if isinstance(encoding, StreamObject):
+        collection = collection if isinstance(collection, str) and collection in _COLLECTION_CMAPS else None
         parsed = _parse_embedded_cmap(encoding)
         code_space_ranges, cids = parsed["codespacerange"], parsed["cids"]
         if parsed["base"] in ("Identity", "Identity-H", "Identity-V"):
@@ -221,9 +269,9 @@ def get_cid_cmap(encoding: object) -> CIDCMap | None:
         elif parsed["base"] and (base := get_predefined_cid_cmap(parsed["base"])):
             code_space_ranges = base.code_space_ranges | code_space_ranges
             return CIDCMap(
-                code_space_ranges, base.cids | cids, codec=base.codec, unicode_cmap_name=base.unicode_cmap_name
+                code_space_ranges, base.cids | cids, collection=_get_collection(parsed["base"]) or collection, base=base
             )
-        return CIDCMap(code_space_ranges, cids) if code_space_ranges and cids else None
+        return CIDCMap(code_space_ranges, cids, collection=collection) if code_space_ranges and cids else None
     if isinstance(encoding, str) and not encoding.startswith("/Identity"):
         return get_predefined_cid_cmap(encoding[1:])
     return None
